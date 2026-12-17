@@ -6,9 +6,11 @@ from qgis.core import (QgsCoordinateReferenceSystem,
                        QgsFeature,
                        QgsField,
                        QgsGeometry,
+                       QgsCsException,
                        QgsPointXY,
                        QgsProject,
-                       QgsVectorLayer)
+                       QgsVectorLayer,
+                       QgsWkbTypes)
 from qgis.PyQt.QtGui import QAction, QIcon, QFont
 from qgis.PyQt.QtCore import Qt, QMetaType
 from qgis.PyQt.QtWidgets import (QMainWindow,
@@ -36,8 +38,9 @@ class SeismicManagerDialog(QMainWindow):
     
     # Define the constructor.
     ## Call the parent QMainWindow class, set its initial attributes.
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, iface=None):
         super().__init__(parent)
+        self.iface = iface
         self.setWindowTitle(window_name)
         self.initGui()
 
@@ -51,7 +54,12 @@ class SeismicManagerDialog(QMainWindow):
         self.window_title.setStyleSheet("font-weight: bold; font-size: 22px;")
         self.window_title_label = QLabel(
             "This plugin offers an interface and functionality to import, parse, and export seismic positioning data according to specifications from the Society of Exploration Geophysicists (SEG).<br><br>" \
-            "Currently supported formats include:<br>" \
+            "Currently supported input formats include:<br>" \
+            "- SEG P1 (.sp1)<br>" \
+            "- SPS (.sps, .rps)<br>" \
+            "- CSV (.csv)<br><br>" \
+            "- TXT (.txt)<br><br>" \
+            "Currently supported output formats include:<br>" \
             "- SEG P1 (.sp1)<br>" \
             "- SPS (.sps, .rps)<br><br>" \
             "Find SEG specification information here: <a href=\"https://seg.org/publications/seg-technical-standards/\">SEG Technical Standards</a>"
@@ -66,6 +74,7 @@ class SeismicManagerDialog(QMainWindow):
         ## Widget: Label for input file selector
         self.input_file_label = QLabel("Select input file:")
         self.input_file_label.setStyleSheet("font-weight: bold; font-size: 16px;")
+        self.refresh_button = QPushButton("Refresh", self)
         ## Widget: label for import type selection
         self.import_type_label = QLabel("Select import type:")
         self.import_type_label.setStyleSheet("font-size: 14px;")
@@ -74,10 +83,14 @@ class SeismicManagerDialog(QMainWindow):
         self.import_type_dropdown.addItems(["File upload", "Map layer"])
         #
         # map layer option widgets
-        ## Widget: push button and labels to import from a map layer
-        self.map_layer_import_button = QPushButton("Choose a map layer", self)
-        self.map_layer_import_name_label = QLabel("Selected map layer:")
-        self.map_layer_import_name = QLabel("No map layer selected")
+        ## Widget: dropdown for selecting a point layer
+        self.map_layer_import_name_label = QLabel("Select a map layer:")
+        self.map_layer_import_name_dropdown = QComboBox(self)
+        self.update_map_layer_dropdown()
+        self.map_layer_type_dropdown = QComboBox(self)
+        self.map_layer_type_dropdown.addItems(list(seg_header_specs))
+        self.map_layer_type_label = QLabel("SEG file type (for attributes):")
+        self.map_layer_load_button = QPushButton("Load layer", self)
         # 
         # file upload option widgets
         ## Widgets: Label, line edit box, and push button
@@ -109,9 +122,10 @@ class SeismicManagerDialog(QMainWindow):
         ## Widget: Labels for the header material box
         self.header_label = QLabel("File header content:")
         self.header_label.setStyleSheet("font-weight: bold; font-size: 16px;")
-        self.header_doc_label = QLabel("Use the text box below to review and edit file header content if necessary. Any changes made here will be retained in the final output file. Note that SEG specifications require exactly 20 lines of header content per header block, each starting with 'H'.")
+        self.header_doc_label = QLabel("Use the text box below to review and edit file header content if necessary. Any changes made here will be retained in the final output file. Note that SEG specifications require exactly 20 lines of header content per header block, each starting with 'H'. It is recommended to add your own 20-line header block and content if it is not already included in the input file (e.g., if you're importing from a CSV or a map layer).")
         self.header_doc_label.setStyleSheet("font-size: 14px;")
         self.header_doc_label.setWordWrap(True)
+        self.header_template_button = QPushButton("Add SEG header block template", self)
         ## Widget: Text box to display the header material
         self.header_text = QTextEdit(self)
         self.header_text.setFont(QFont('Courier'))
@@ -214,9 +228,17 @@ class SeismicManagerDialog(QMainWindow):
         #######################
         # DEFINE WIDGET SIGNALS
         #######################
+        ## signal for header template button
+        self.header_template_button.clicked.connect(self.add_header_template)
+
+        ## signal for refreshing the dialog
+        self.refresh_button.clicked.connect(self.reset_interface)
+
         ## signal for when the import type is selected
-## uncomment when there is more information about adding directly from a map layer
-        # self.import_type_dropdown.currentTextChanged.connect(self.update_import_type)
+        self.import_type_dropdown.currentTextChanged.connect(self.update_import_type)
+
+        ## signal for when the map layer import button is clicked
+        self.map_layer_load_button.clicked.connect(self.import_from_map_layer)
 
         ## signal for when the input file browser button is clicked (activate method/slot .load_input_file)
         self.input_file_selector_button.clicked.connect(self.select_file)
@@ -265,25 +287,46 @@ class SeismicManagerDialog(QMainWindow):
         frame_input_selector_layout.setContentsMargins(20, 0, 0, 0)
         #
         # subframe for selecting import type
-## uncomment all of the following block when there is more information about adding directly from a map layer
-        # frame_input_selector_import_type = QFrame(self)
-        # frame_input_selector_import_type_layout = QHBoxLayout()
-        # frame_input_selector_import_type_layout.setContentsMargins(0, 0, 0, 0)
-        # frame_input_selector_import_type_layout.addWidget(self.import_type_label)
-        # frame_input_selector_import_type_layout.addWidget(self.import_type_dropdown)
-        # frame_input_selector_import_type_layout.addStretch()
-        # frame_input_selector_import_type.setLayout(frame_input_selector_import_type_layout)
+        frame_input_selector_import_type = QFrame(self)
+        frame_input_selector_import_type_layout = QHBoxLayout()
+        frame_input_selector_import_type_layout.setContentsMargins(0, 0, 0, 0)
+        frame_input_selector_import_type_layout.addWidget(self.import_type_label)
+        frame_input_selector_import_type_layout.addWidget(self.import_type_dropdown)
+        frame_input_selector_import_type_layout.addStretch()
+        frame_input_selector_import_type.setLayout(frame_input_selector_import_type_layout)
         # 
+        # v
         # subframe for adding a map layer
         self.frame_input_selector_map_layer = QFrame(self)
         self.frame_input_selector_map_layer.setVisible(False)
-        frame_input_selector_map_layer_layout = QHBoxLayout()
+        frame_input_selector_map_layer_layout = QVBoxLayout()
         frame_input_selector_map_layer_layout.setContentsMargins(10, 0, 0, 0)
-        frame_input_selector_map_layer_layout.addWidget(self.map_layer_import_button)
-        frame_input_selector_map_layer_layout.addWidget(self.map_layer_import_name_label)
-        frame_input_selector_map_layer_layout.addWidget(self.map_layer_import_name)
+        #
+        frame_input_selector_map_layer_dropdown = QFrame(self)
+        frame_input_selector_map_layer_dropdown_layout = QHBoxLayout()
+        frame_input_selector_map_layer_dropdown_layout.setContentsMargins(0, 0, 0, 0)
+        frame_input_selector_map_layer_dropdown_layout.setSpacing(4)
+        frame_input_selector_map_layer_dropdown_layout.addWidget(self.map_layer_import_name_label)
+        frame_input_selector_map_layer_dropdown_layout.addWidget(self.map_layer_import_name_dropdown)
+        frame_input_selector_map_layer_dropdown_layout.addStretch()
+        frame_input_selector_map_layer_dropdown.setLayout(frame_input_selector_map_layer_dropdown_layout)
+        #
+        frame_input_selector_map_layer_filetype_dropdown = QFrame(self)
+        frame_input_selector_map_layer_filetype_dropdown_layout = QHBoxLayout()
+        frame_input_selector_map_layer_filetype_dropdown_layout.setContentsMargins(0, 0, 0, 0)
+        frame_input_selector_map_layer_filetype_dropdown_layout.setSpacing(4)
+        frame_input_selector_map_layer_filetype_dropdown_layout.addWidget(self.map_layer_type_label)
+        frame_input_selector_map_layer_filetype_dropdown_layout.addWidget(self.map_layer_type_dropdown)
+        frame_input_selector_map_layer_filetype_dropdown_layout.addStretch()
+        frame_input_selector_map_layer_filetype_dropdown.setLayout(frame_input_selector_map_layer_filetype_dropdown_layout)
+        #
+        frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_dropdown)
+        frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_filetype_dropdown)
+        frame_input_selector_map_layer_layout.addWidget(self.map_layer_load_button, alignment = Qt.AlignmentFlag.AlignLeft)
+        frame_input_selector_map_layer_layout.setSpacing(0)
         frame_input_selector_map_layer_layout.addStretch()
         self.frame_input_selector_map_layer.setLayout(frame_input_selector_map_layer_layout)
+        # ^
         # v
         # subframe for upload file selector controls
         self.frame_input_selector_upload = QFrame(self)
@@ -294,7 +337,7 @@ class SeismicManagerDialog(QMainWindow):
         # sub subframe for input file selector dialog box
         frame_input_selector_upload_dialog = QFrame(self)
         frame_input_selector_upload_dialog_layout = QHBoxLayout()
-        frame_input_selector_upload_dialog_layout.setContentsMargins(10, 0, 0, 0)
+        frame_input_selector_upload_dialog_layout.setContentsMargins(0, 0, 0, 0)
         frame_input_selector_upload_dialog_layout.setSpacing(4)
         frame_input_selector_upload_dialog_layout.addWidget(self.input_file_selector_label)
         frame_input_selector_upload_dialog_layout.addWidget(self.input_file_selector_line)
@@ -305,17 +348,17 @@ class SeismicManagerDialog(QMainWindow):
         # sub subframe for input file header content type definition
         frame_input_selector_upload_header_type_def = QFrame(self)
         frame_input_selector_upload_header_type_def_layout = QHBoxLayout()
-        frame_input_selector_upload_header_type_def_layout.setContentsMargins(10, 0, 0, 0)
+        frame_input_selector_upload_header_type_def_layout.setContentsMargins(0, 0, 0, 0)
         frame_input_selector_upload_header_type_def_layout.setSpacing(4)
         frame_input_selector_upload_header_type_def_layout.addWidget(self.header_content_definition_type_label)
         frame_input_selector_upload_header_type_def_layout.addWidget(self.header_content_definition_type_dropdown)
         frame_input_selector_upload_header_type_def_layout.addStretch()
         frame_input_selector_upload_header_type_def.setLayout(frame_input_selector_upload_header_type_def_layout)
         #
-        #  sub subframe for input file header content value definition
+        # sub subframe for input file header content value definition
         frame_input_selector_upload_header_value_def = QFrame(self)
         frame_input_selector_upload_header_value_def_layout = QHBoxLayout()
-        frame_input_selector_upload_header_value_def_layout.setContentsMargins(10, 0, 0, 0)
+        frame_input_selector_upload_header_value_def_layout.setContentsMargins(0, 0, 0, 0)
         frame_input_selector_upload_header_value_def_layout.setSpacing(4)
         frame_input_selector_upload_header_value_def_layout.addWidget(self.header_content_definition_value_label)
         frame_input_selector_upload_header_value_def_layout.addWidget(self.header_content_definition_value_line)
@@ -332,7 +375,8 @@ class SeismicManagerDialog(QMainWindow):
         # ^
         #
         frame_input_selector_layout.addWidget(self.input_file_label)
-##        # frame_input_selector_layout.addWidget(frame_input_selector_import_type) ## uncomment when there is more information about adding directly from a map layer
+        frame_input_selector_layout.addWidget(self.refresh_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        frame_input_selector_layout.addWidget(frame_input_selector_import_type)
         frame_input_selector_layout.addWidget(self.frame_input_selector_map_layer, alignment=Qt.AlignmentFlag.AlignTop)
         frame_input_selector_layout.addWidget(self.frame_input_selector_upload, alignment=Qt.AlignmentFlag.AlignTop)
         self.frame_input_selector.setLayout(frame_input_selector_layout)
@@ -349,6 +393,7 @@ class SeismicManagerDialog(QMainWindow):
         frame1_left_layout = QVBoxLayout()
         frame1_left_layout.addWidget(self.header_label)
         frame1_left_layout.addWidget(self.header_doc_label)
+        frame1_left_layout.addWidget(self.header_template_button, alignment=Qt.AlignmentFlag.AlignLeft)
         frame1_left_layout.addWidget(self.header_text)
         self.frame1_left.setLayout(frame1_left_layout)
         #
@@ -563,14 +608,71 @@ class SeismicManagerDialog(QMainWindow):
     ##########
     # Signals:
     ##########
-## Uncomment when there is more information about adding directly from a map layer
-    # def update_import_type(self, import_type):
-        # self.frame_input_selector_map_layer.setVisible(import_type == "Map layer")
-        # self.frame_input_selector_upload.setVisible(import_type == "File upload")
+    def add_header_template(self):
+        for i in range(20):
+            self.header_text.insertPlainText(f"H\n")
+
+    def reset_interface(self):
+        self.import_type_dropdown.setCurrentIndex(0)
+        self.update_import_type(self.import_type_dropdown.currentText())
+        self.map_layer_type_dropdown.setCurrentIndex(0)
+        self.update_map_layer_dropdown()
+
+        self.input_file_selector_line.clear()
+        self.header_content_definition_type_dropdown.setCurrentIndex(0)
+        self.header_content_definition_value_line.clear()
+        self.header_text.clear()
+        self.data_columnized_text.clear()
+
+        self.data_parser_table.clear()
+        self.data_parser_table.setRowCount(0)
+        self.data_parser_table.setColumnCount(0)
+        self.seg_spec_dropdown.setCurrentIndex(0)
+        self.update_data_parser_headers()
+        self.lat_lon_decimal_box.clear()
+        self.data_parser_headers_start_box.clear()
+        self.data_parser_headers_end_box.clear()
+        self.data_parser_headers_decimal_box.clear()
+
+        self.data_attribute_table.clear()
+        self.data_attribute_table.setRowCount(0)
+        self.data_attribute_table.setColumnCount(0)
+        self.output_line.clear()
+        self.csv_save_checkbox.setChecked(False)
+
+    def update_import_type(self, import_type):
+        self.frame_input_selector_map_layer.setVisible(import_type == "Map layer")
+        self.frame_input_selector_upload.setVisible(import_type == "File upload")
+        self.frame_parse_table.setVisible(import_type == "File upload")
+        self.frame_parse.setVisible(import_type == "File upload")
+        if import_type == "Map layer":
+            self.update_map_layer_dropdown()
+
+    def update_map_layer_dropdown(self):
+        dropdown = self.map_layer_import_name_dropdown
+        point_layers = [
+            layer
+            for layer in QgsProject.instance().mapLayers().values()
+            if (
+                isinstance(layer, QgsVectorLayer)
+                and layer.isValid()
+                and layer.geometryType() == QgsWkbTypes.PointGeometry
+            )
+        ]
+
+        dropdown.clear()
+        if not point_layers:
+            dropdown.addItem("No point layers available")
+            dropdown.setEnabled(False)
+            return
+
+        dropdown.setEnabled(True)
+        for layer in point_layers:
+            dropdown.addItem(layer.name(), layer.id())
 
     def select_file(self):
         # grab the file name
-        fin = QFileDialog.getOpenFileName(self, "Open File", "", "Positioning files (*.sp1 *.sps *.rps);;All Files (*)")
+        fin = QFileDialog.getOpenFileName(self, "Open File", "", "Positioning files (*.sp1 *.sps *.rps *.csv *.txt);;All Files (*)")
         self.input_file_selector_line.setText(fin[0])
 
     # Define the method/slot for when the input file (fin_button) is clicked (opens dialog box):
@@ -595,7 +697,7 @@ class SeismicManagerDialog(QMainWindow):
 
                     # First, if the line is a header line, print it in the header preview text box.
                     if header_line_no < header_lines:
-                        self.header_text.insertPlainText(f"{header_line_no + 1} {line}")
+                        self.header_text.insertPlainText(f"{line}")
                         header_line_no += 1
 
                     # then, print the remaining lines as they are (raw) in the raw data preview text box
@@ -616,6 +718,80 @@ class SeismicManagerDialog(QMainWindow):
                 
         else:
             return
+
+    def import_from_map_layer(self):
+        project = QgsProject.instance()
+        layer_id = self.map_layer_import_name_dropdown.currentData()
+        layer = project.mapLayer(layer_id) if layer_id else None
+        if (
+            not isinstance(layer, QgsVectorLayer)
+            or not layer.isValid()
+            or layer.geometryType() != QgsWkbTypes.PointGeometry
+        ):
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                "Select a valid point layer from the map layer dropdown."
+            )
+            return
+
+        if not layer.crs().isValid():
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                "The selected point layer does not have a valid coordinate reference system."
+            )
+            return
+
+        coordinate_crs = QgsCoordinateReferenceSystem("EPSG:4326")
+        coordinate_transform = QgsCoordinateTransform(layer.crs(), coordinate_crs, project)
+        coordinates = []
+        skipped_feature_count = 0
+
+        try:
+            for feature in layer.getFeatures():
+                geometry = feature.geometry()
+                if geometry.isNull() or geometry.isEmpty():
+                    skipped_feature_count += 1
+                    continue
+
+                points = geometry.asMultiPoint() if geometry.isMultipart() else [geometry.asPoint()]
+                for point in points:
+                    transformed_point = coordinate_transform.transform(
+                        QgsPointXY(point.x(), point.y())
+                    )
+                    coordinates.append((transformed_point.y(), transformed_point.x()))
+        except QgsCsException as error:
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                f"Could not transform the layer coordinates to latitude and longitude: {error}"
+            )
+            return
+
+        if not coordinates:
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                "The selected layer contains no point geometries to import."
+            )
+            return
+
+        table = self.data_attribute_table
+        table.clearContents()
+        table.setColumnCount(2)
+        table.setRowCount(len(coordinates))
+        table.setHorizontalHeaderLabels(["Latitude", "Longitude"])
+        for row, (latitude, longitude) in enumerate(coordinates):
+            table.setItem(row, 0, QTableWidgetItem(str(latitude)))
+            table.setItem(row, 1, QTableWidgetItem(str(longitude)))
+
+        if skipped_feature_count:
+            QMessageBox.warning(
+                self,
+                "Some map layer features were skipped",
+                f"Imported coordinates, but skipped {skipped_feature_count} feature(s) with empty geometries."
+            )
 
     # define a function to autoparse the input file based on SEG specs
     def autoparse(self):
@@ -967,7 +1143,7 @@ class SeismicManager:
 
     def run(self, checked=False):
         if self.dialog is None:
-            self.dialog = SeismicManagerDialog(self.iface.mainWindow())
+            self.dialog = SeismicManagerDialog(self.iface.mainWindow(), iface=self.iface)
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()
