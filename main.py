@@ -90,6 +90,17 @@ class SeismicManagerDialog(QMainWindow):
         self.map_layer_type_dropdown = QComboBox(self)
         self.map_layer_type_label = QLabel("SEG file type:")
         self.map_layer_type_dropdown.addItems(list(seg_header_specs))
+        self.map_layer_crs_label = QLabel("Output coordinates CRS:")
+        self.map_layer_crs_dropdown = QComboBox(self)
+        self.map_layer_crs_options = {
+            "WGS 84 (EPSG:4326)": "EPSG:4326",
+            "NAD83 (EPSG:4269)": "EPSG:4269",
+            "NAD27 (EPSG:4267)": "EPSG:4267",
+            "ETRS89 (EPSG:4258)": "EPSG:4258",
+            "GDA94 (EPSG:4283)": "EPSG:4283",
+            "AGD66 (EPSG:4202)": "EPSG:4202",
+        }
+        self.map_layer_crs_dropdown.addItems(list(self.map_layer_crs_options))
         self.map_layer_fields_heading = QLabel("SEG headers to save\n (Lat/Lon automatically extracted):")
         self.map_layer_fields_heading.setStyleSheet("font-style: underline;")
         self.map_layer_attributes_heading = QLabel("Possible corresponding headers\nfrom layer metadata:")
@@ -246,9 +257,7 @@ class SeismicManagerDialog(QMainWindow):
 
         ## signal to list the appropriate checkboxes for headers to retain
         self.map_layer_type_dropdown.currentTextChanged.connect(self.add_checkboxes)
-        self.map_layer_import_name_dropdown.currentIndexChanged.connect(
-            self.update_map_layer_field_dropdowns
-        )
+        self.map_layer_import_name_dropdown.currentIndexChanged.connect(self.update_map_layer_field_dropdowns)
 
         ## signal for when the input file browser button is clicked (activate method/slot .load_input_file)
         self.input_file_selector_button.clicked.connect(self.select_file)
@@ -330,6 +339,15 @@ class SeismicManagerDialog(QMainWindow):
         frame_input_selector_map_layer_filetype_dropdown_layout.addStretch()
         frame_input_selector_map_layer_filetype_dropdown.setLayout(frame_input_selector_map_layer_filetype_dropdown_layout)
         #
+        frame_input_selector_map_layer_crs_dropdown = QFrame(self)
+        frame_input_selector_map_layer_crs_dropdown_layout = QHBoxLayout()
+        frame_input_selector_map_layer_crs_dropdown_layout.setContentsMargins(0, 0, 0, 0)
+        frame_input_selector_map_layer_crs_dropdown_layout.setSpacing(4)
+        frame_input_selector_map_layer_crs_dropdown_layout.addWidget(self.map_layer_crs_label)
+        frame_input_selector_map_layer_crs_dropdown_layout.addWidget(self.map_layer_crs_dropdown)
+        frame_input_selector_map_layer_crs_dropdown_layout.addStretch()
+        frame_input_selector_map_layer_crs_dropdown.setLayout(frame_input_selector_map_layer_crs_dropdown_layout)
+        #
         frame_map_layer_fields = QFrame(self)
         frame_map_layer_fields_layout = QHBoxLayout()
         frame_map_layer_fields_layout.setContentsMargins(0, 0, 0, 0)
@@ -367,6 +385,7 @@ class SeismicManagerDialog(QMainWindow):
         #
         frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_dropdown)
         frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_filetype_dropdown)
+        frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_crs_dropdown)
         frame_input_selector_map_layer_layout.addWidget(frame_map_layer_fields)
         frame_input_selector_map_layer_layout.addWidget(self.map_layer_load_button, alignment = Qt.AlignmentFlag.AlignLeft)
         frame_input_selector_map_layer_layout.setSpacing(0)
@@ -934,7 +953,17 @@ class SeismicManagerDialog(QMainWindow):
             return
 
         coordinate_headers = {"Latitude", "Longitude"}
-        coordinate_crs = QgsCoordinateReferenceSystem("EPSG:4326")
+        selected_crs_name = self.map_layer_crs_dropdown.currentText()
+        coordinate_crs = QgsCoordinateReferenceSystem(
+            self.map_layer_crs_options[selected_crs_name]
+        )
+        if not coordinate_crs.isValid():
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                f"The selected output CRS is not available in QGIS: {selected_crs_name}"
+            )
+            return
         coordinate_transform = QgsCoordinateTransform(
             layer.crs(),
             coordinate_crs,
@@ -1225,7 +1254,13 @@ class SeismicManagerDialog(QMainWindow):
         if {'Latitude', 'Longitude'}.issubset(column_indices):
             x_index = column_indices['Longitude']
             y_index = column_indices['Latitude']
-            coordinate_crs = QgsCoordinateReferenceSystem("EPSG:4326")
+            if self.import_type_dropdown.currentText() == "Map layer":
+                selected_crs_name = self.map_layer_crs_dropdown.currentText()
+                coordinate_crs = QgsCoordinateReferenceSystem(
+                    self.map_layer_crs_options[selected_crs_name]
+                )
+            else:
+                coordinate_crs = QgsCoordinateReferenceSystem("EPSG:4326")
         else:
             QMessageBox.warning(
                 self,
