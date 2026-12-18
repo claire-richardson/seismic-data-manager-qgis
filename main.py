@@ -88,8 +88,12 @@ class SeismicManagerDialog(QMainWindow):
         self.map_layer_import_name_dropdown = QComboBox(self)
         self.update_map_layer_dropdown()
         self.map_layer_type_dropdown = QComboBox(self)
+        self.map_layer_type_label = QLabel("SEG file type:")
         self.map_layer_type_dropdown.addItems(list(seg_header_specs))
-        self.map_layer_type_label = QLabel("SEG file type (for attributes):")
+        self.map_layer_fields_heading = QLabel("SEG headers to save\n (Lat/Lon automatically extracted):")
+        self.map_layer_fields_heading.setStyleSheet("font-style: underline;")
+        self.map_layer_attributes_heading = QLabel("Possible corresponding headers\nfrom layer metadata:")
+        self.map_layer_attributes_heading.setStyleSheet("font-style: underline;")
         self.map_layer_load_button = QPushButton("Load layer", self)
         # 
         # file upload option widgets
@@ -240,6 +244,12 @@ class SeismicManagerDialog(QMainWindow):
         ## signal for when the map layer import button is clicked
         self.map_layer_load_button.clicked.connect(self.import_from_map_layer)
 
+        ## signal to list the appropriate checkboxes for headers to retain
+        self.map_layer_type_dropdown.currentTextChanged.connect(self.add_checkboxes)
+        self.map_layer_import_name_dropdown.currentIndexChanged.connect(
+            self.update_map_layer_field_dropdowns
+        )
+
         ## signal for when the input file browser button is clicked (activate method/slot .load_input_file)
         self.input_file_selector_button.clicked.connect(self.select_file)
 
@@ -320,8 +330,44 @@ class SeismicManagerDialog(QMainWindow):
         frame_input_selector_map_layer_filetype_dropdown_layout.addStretch()
         frame_input_selector_map_layer_filetype_dropdown.setLayout(frame_input_selector_map_layer_filetype_dropdown_layout)
         #
+        frame_map_layer_fields = QFrame(self)
+        frame_map_layer_fields_layout = QHBoxLayout()
+        frame_map_layer_fields_layout.setContentsMargins(0, 0, 0, 0)
+        frame_map_layer_fields_layout.setSpacing(4)
+        #
+        self.frame_map_layer_fields_local = QFrame(self)
+        self.frame_map_layer_fields_local_layout = QVBoxLayout()
+        self.frame_map_layer_fields_local_layout.setContentsMargins(10, 0, 0, 0)
+        self.frame_map_layer_fields_local_layout.setSpacing(4)
+        self.frame_map_layer_fields_local_layout.addWidget(self.map_layer_fields_heading)
+        self.map_layer_field_checkboxes = []
+        self.map_layer_field_labels = []
+        self.map_layer_field_dropdowns = []
+        self.map_layer_field_dropdowns_by_header = {}
+        self.frame_map_layer_fields_local.setLayout(self.frame_map_layer_fields_local_layout)
+        #
+        self.frame_map_layer_fields_qgis = QFrame(self)
+        self.frame_map_layer_fields_qgis_layout = QVBoxLayout()
+        self.frame_map_layer_fields_qgis_layout.setContentsMargins(0, 0, 0, 0)
+        self.frame_map_layer_fields_qgis_layout.setSpacing(4)
+        self.frame_map_layer_fields_qgis_layout.addWidget(self.map_layer_attributes_heading)
+        self.frame_map_layer_fields_qgis.setLayout(self.frame_map_layer_fields_qgis_layout)
+        #
+        frame_map_layer_fields_layout.addWidget(
+            self.frame_map_layer_fields_local,
+            alignment=Qt.AlignmentFlag.AlignLeft
+        )
+        frame_map_layer_fields_layout.addWidget(
+            self.frame_map_layer_fields_qgis,
+            alignment=Qt.AlignmentFlag.AlignLeft
+        )
+        frame_map_layer_fields_layout.addStretch()
+        frame_map_layer_fields.setLayout(frame_map_layer_fields_layout)
+        self.add_checkboxes()
+        #
         frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_dropdown)
         frame_input_selector_map_layer_layout.addWidget(frame_input_selector_map_layer_filetype_dropdown)
+        frame_input_selector_map_layer_layout.addWidget(frame_map_layer_fields)
         frame_input_selector_map_layer_layout.addWidget(self.map_layer_load_button, alignment = Qt.AlignmentFlag.AlignLeft)
         frame_input_selector_map_layer_layout.setSpacing(0)
         frame_input_selector_map_layer_layout.addStretch()
@@ -670,6 +716,117 @@ class SeismicManagerDialog(QMainWindow):
         for layer in point_layers:
             dropdown.addItem(layer.name(), layer.id())
 
+    def add_checkboxes(self, seg_file_type=None):
+        if seg_file_type is None:
+            seg_file_type = self.map_layer_type_dropdown.currentText()
+
+        while self.frame_map_layer_fields_local_layout.count() > 1:
+            item = self.frame_map_layer_fields_local_layout.takeAt(1)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        while self.frame_map_layer_fields_qgis_layout.count() > 1:
+            item = self.frame_map_layer_fields_qgis_layout.takeAt(1)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+        self.map_layer_field_checkboxes.clear()
+        self.map_layer_field_labels.clear()
+        self.map_layer_field_dropdowns.clear()
+        self.map_layer_field_dropdowns_by_header.clear()
+        self.map_layer_available_fields = self.get_non_null_map_layer_field_names()
+
+        for header in seg_header_specs[seg_file_type]:
+            row = QFrame(self.frame_map_layer_fields_local)
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(4)
+
+            checkbox = QCheckBox(row)
+            checkbox.setChecked(header in {"Latitude", "Longitude"})
+            label = QLabel(header, row)
+            row_layout.addWidget(checkbox)
+            row_layout.addWidget(label)
+            row_layout.addStretch()
+
+            self.frame_map_layer_fields_local_layout.addWidget(row)
+            self.map_layer_field_checkboxes.append(checkbox)
+            self.map_layer_field_labels.append(label)
+
+            if header in {"Latitude", "Longitude"}:
+                placeholder = QWidget(self.frame_map_layer_fields_qgis)
+                placeholder.setFixedHeight(row.sizeHint().height())
+                self.frame_map_layer_fields_qgis_layout.addWidget(placeholder)
+                continue
+
+            attribute_dropdown = QComboBox(self.frame_map_layer_fields_qgis)
+            attribute_dropdown.addItem("")
+            attribute_dropdown.addItems(self.map_layer_available_fields)
+            attribute_dropdown.setCurrentIndex(0)
+            attribute_dropdown.currentTextChanged.connect(
+                self.update_map_layer_field_dropdown_options
+            )
+            self.frame_map_layer_fields_qgis_layout.addWidget(attribute_dropdown)
+            self.map_layer_field_dropdowns.append(attribute_dropdown)
+            self.map_layer_field_dropdowns_by_header[header] = attribute_dropdown
+
+    def get_non_null_map_layer_field_names(self):
+        layer_id = self.map_layer_import_name_dropdown.currentData()
+        layer = QgsProject.instance().mapLayer(layer_id) if layer_id else None
+        if not isinstance(layer, QgsVectorLayer) or not layer.isValid():
+            return []
+
+        fields = layer.fields()
+        non_null_field_indexes = set()
+        for feature in layer.getFeatures():
+            for field_index in range(len(fields)):
+                if field_index in non_null_field_indexes:
+                    continue
+                value = feature.attribute(field_index)
+                is_null = getattr(value, "isNull", None)
+                if value is not None and not (callable(is_null) and is_null()):
+                    non_null_field_indexes.add(field_index)
+            if len(non_null_field_indexes) == len(fields):
+                break
+
+        return [
+            field.name()
+            for field_index, field in enumerate(fields)
+            if field_index in non_null_field_indexes
+        ]
+
+    def update_map_layer_field_dropdowns(self, _index=None):
+        self.map_layer_available_fields = self.get_non_null_map_layer_field_names()
+        self.update_map_layer_field_dropdown_options()
+
+    def update_map_layer_field_dropdown_options(self, _selected_text=None):
+        selections = [dropdown.currentText() for dropdown in self.map_layer_field_dropdowns]
+        for dropdown_index, dropdown in enumerate(self.map_layer_field_dropdowns):
+            selection = selections[dropdown_index]
+            selected_by_others = {
+                other_selection
+                for other_index, other_selection in enumerate(selections)
+                if other_index != dropdown_index and other_selection
+            }
+
+            signals_were_blocked = dropdown.blockSignals(True)
+            dropdown.clear()
+            dropdown.addItem("")
+            dropdown.addItems(
+                [
+                    field_name
+                    for field_name in self.map_layer_available_fields
+                    if field_name not in selected_by_others
+                ]
+            )
+            if (
+                selection in self.map_layer_available_fields
+                and selection not in selected_by_others
+            ):
+                dropdown.setCurrentText(selection)
+            else:
+                dropdown.setCurrentIndex(0)
+            dropdown.blockSignals(signals_were_blocked)
+
     def select_file(self):
         # grab the file name
         fin = QFileDialog.getOpenFileName(self, "Open File", "", "Positioning files (*.sp1 *.sps *.rps *.csv *.txt);;All Files (*)")
@@ -743,9 +900,48 @@ class SeismicManagerDialog(QMainWindow):
             )
             return
 
+        selected_headers = []
+        selected_layer_fields = {}
+        for checkbox, label in zip(
+            self.map_layer_field_checkboxes,
+            self.map_layer_field_labels
+        ):
+            if not checkbox.isChecked():
+                continue
+
+            header = label.text()
+            selected_headers.append(header)
+            if header in {"Latitude", "Longitude"}:
+                continue
+
+            attribute_dropdown = self.map_layer_field_dropdowns_by_header[header]
+            attribute_name = attribute_dropdown.currentText()
+            if not attribute_name:
+                QMessageBox.warning(
+                    self,
+                    "Cannot load map layer",
+                    f"Choose a QGIS attribute for '{header}' or uncheck that header."
+                )
+                return
+            selected_layer_fields[header] = attribute_name
+
+        if not selected_headers:
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                "Select at least one header to load."
+            )
+            return
+
+        coordinate_headers = {"Latitude", "Longitude"}
         coordinate_crs = QgsCoordinateReferenceSystem("EPSG:4326")
-        coordinate_transform = QgsCoordinateTransform(layer.crs(), coordinate_crs, project)
-        coordinates = []
+        coordinate_transform = QgsCoordinateTransform(
+            layer.crs(),
+            coordinate_crs,
+            project
+        )
+
+        data_rows = []
         skipped_feature_count = 0
 
         try:
@@ -755,12 +951,41 @@ class SeismicManagerDialog(QMainWindow):
                     skipped_feature_count += 1
                     continue
 
+                feature_values = {}
+                for header, attribute_name in selected_layer_fields.items():
+                    value = feature.attribute(attribute_name)
+                    is_null = getattr(value, "isNull", None)
+                    feature_values[header] = (
+                        ""
+                        if value is None or (callable(is_null) and is_null())
+                        else self.format_map_layer_value(header, value)
+                    )
+
                 points = geometry.asMultiPoint() if geometry.isMultipart() else [geometry.asPoint()]
                 for point in points:
-                    transformed_point = coordinate_transform.transform(
-                        QgsPointXY(point.x(), point.y())
-                    )
-                    coordinates.append((transformed_point.y(), transformed_point.x()))
+                    row_values = feature_values.copy()
+                    if coordinate_headers.intersection(selected_headers):
+                        transformed_point = coordinate_transform.transform(
+                            QgsPointXY(point.x(), point.y())
+                        )
+                        if "Latitude" in selected_headers:
+                            row_values["Latitude"] = self.format_map_layer_value(
+                                "Latitude",
+                                transformed_point.y()
+                            )
+                        if "Longitude" in selected_headers:
+                            row_values["Longitude"] = self.format_map_layer_value(
+                                "Longitude",
+                                transformed_point.x()
+                            )
+                    data_rows.append([row_values[header] for header in selected_headers])
+        except ValueError as error:
+            QMessageBox.warning(
+                self,
+                "Cannot load map layer",
+                str(error)
+            )
+            return
         except QgsCsException as error:
             QMessageBox.warning(
                 self,
@@ -769,7 +994,7 @@ class SeismicManagerDialog(QMainWindow):
             )
             return
 
-        if not coordinates:
+        if not data_rows:
             QMessageBox.warning(
                 self,
                 "Cannot load map layer",
@@ -779,19 +1004,52 @@ class SeismicManagerDialog(QMainWindow):
 
         table = self.data_attribute_table
         table.clearContents()
-        table.setColumnCount(2)
-        table.setRowCount(len(coordinates))
-        table.setHorizontalHeaderLabels(["Latitude", "Longitude"])
-        for row, (latitude, longitude) in enumerate(coordinates):
-            table.setItem(row, 0, QTableWidgetItem(str(latitude)))
-            table.setItem(row, 1, QTableWidgetItem(str(longitude)))
+        table.setColumnCount(len(selected_headers))
+        table.setRowCount(len(data_rows))
+        table.setHorizontalHeaderLabels(selected_headers)
+        for row_index, row_values in enumerate(data_rows):
+            for column_index, value in enumerate(row_values):
+                table.setItem(row_index, column_index, QTableWidgetItem(value))
 
         if skipped_feature_count:
             QMessageBox.warning(
                 self,
                 "Some map layer features were skipped",
-                f"Imported coordinates, but skipped {skipped_feature_count} feature(s) with empty geometries."
+                f"Imported selected fields, but skipped {skipped_feature_count} feature(s) with empty geometries."
             )
+
+    def format_map_layer_value(self, header, value):
+        field_start, field_end = seg_header_specs[
+            self.map_layer_type_dropdown.currentText()
+        ][header]
+        field_width = field_end - field_start + 1
+
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value_text = str(value)
+            if len(value_text) <= field_width and "e" not in value_text.lower():
+                return value_text
+            numeric_value = value
+        else:
+            value_text = str(value)
+            if len(value_text) <= field_width:
+                return value_text
+            if "." not in value_text and "e" not in value_text.lower():
+                raise ValueError(
+                    f"{header} value exceeds its SEG field width of {field_width}."
+                )
+            try:
+                numeric_value = float(value_text)
+            except ValueError:
+                raise ValueError(
+                    f"{header} value exceeds its SEG field width of {field_width}."
+                ) from None
+
+        for precision in range(field_width, -1, -1):
+            formatted_value = f"{numeric_value:.{precision}f}"
+            if len(formatted_value) <= field_width:
+                return formatted_value
+
+        raise ValueError(f"{header} value cannot fit its SEG field width of {field_width}.")
 
     # define a function to autoparse the input file based on SEG specs
     def autoparse(self):
