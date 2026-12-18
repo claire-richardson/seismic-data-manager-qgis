@@ -28,7 +28,9 @@ from qgis.PyQt.QtWidgets import (QMainWindow,
                                  QTableWidgetItem,
                                  QComboBox,
                                  QCheckBox,
-                                 QMessageBox
+                                 QMessageBox,
+                                 QDialog,
+                                 QDialogButtonBox
                                 )
 
 plugin_dir = os.path.dirname(__file__)
@@ -96,11 +98,16 @@ class SeismicManagerDialog(QMainWindow):
             "WGS 84 (EPSG:4326)": "EPSG:4326",
             "NAD83 (EPSG:4269)": "EPSG:4269",
             "NAD27 (EPSG:4267)": "EPSG:4267",
-            "ETRS89 (EPSG:4258)": "EPSG:4258",
-            "GDA94 (EPSG:4283)": "EPSG:4283",
-            "AGD66 (EPSG:4202)": "EPSG:4202",
+            "WGS 84 / Pseudo-Mercator (EPSG:3857)": "EPSG:3857",
         }
-        self.map_layer_crs_dropdown.addItems(list(self.map_layer_crs_options))
+        for zone in range(1, 61):
+            self.map_layer_crs_options[
+                f"WGS 84 / UTM zone {zone}N (EPSG:326{zone:02d})"
+            ] = f"EPSG:326{zone:02d}"
+            self.map_layer_crs_options[
+                f"WGS 84 / UTM zone {zone}S (EPSG:327{zone:02d})"
+            ] = f"EPSG:327{zone:02d}"
+        self.update_map_layer_crs_options()
         self.map_layer_fields_heading = QLabel("SEG headers to save\n (Lat/Lon automatically extracted):")
         self.map_layer_fields_heading.setStyleSheet("font-style: underline;")
         self.map_layer_attributes_heading = QLabel("Possible corresponding headers\nfrom layer metadata:")
@@ -137,9 +144,21 @@ class SeismicManagerDialog(QMainWindow):
         ## Widget: Labels for the header material box
         self.header_label = QLabel("File header content:")
         self.header_label.setStyleSheet("font-weight: bold; font-size: 16px;")
-        self.header_doc_label = QLabel("Use the text box below to review and edit file header content if necessary. Any changes made here will be retained in the final output file. Note that SEG specifications require exactly 20 lines of header content per header block, each starting with 'H'. It is recommended to add your own 20-line header block and content if it is not already included in the input file (e.g., if you're importing from a CSV or a map layer).")
+        self.header_doc_label = QLabel(
+            "Use the text box below to review and edit file header content if necessary. "
+            "Any changes made here will be retained in the final output file. "
+            "Note that SEG specifications require exactly 20 lines of header content per "
+            "header block, each starting with 'H', that includes "
+            "<a href=\"mandatory-information\">some mandatory information</a>. "
+            "It is recommended to add your own 20-line header block and content if it is "
+            "not already included in the input file (e.g., if you're importing from a "
+            "CSV or a map layer)."
+        )
+        self.header_doc_label.setTextFormat(Qt.TextFormat.RichText)
         self.header_doc_label.setStyleSheet("font-size: 14px;")
         self.header_doc_label.setWordWrap(True)
+        self.header_doc_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.header_doc_label.linkActivated.connect(self.show_mandatory_information_dialog)
         self.header_template_button = QPushButton("Add SEG header block template", self)
         ## Widget: Text box to display the header material
         self.header_text = QTextEdit(self)
@@ -673,8 +692,71 @@ class SeismicManagerDialog(QMainWindow):
     ##########
     # Signals:
     ##########
+    def show_mandatory_information_dialog(self, _link=None):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("SEG P1 header information")
+        layout = QVBoxLayout(dialog)
+        information = QLabel(
+            "<ol>"
+            "<li><b>Area information</b> - survey name/area, license block number(s).</li>"
+            "<li><b>Client information</b> - client operator, geophysical contractor, "
+            "navigation/positioning acquisition contractor, navigation/positioning "
+            "processing contractor, survey dates.</li>"
+            "<li><b>Positioning information</b> - all positioning systems employed, "
+            "description of point mapped (e.g., center of seismic source array) with "
+            "offset distance from the antenna/sensor or navigation/positioning "
+            "reference point.</li>"
+            "<li><b>Geodetic information</b> - ellipsoid name, if recognized in the "
+            "U.S. Department of Defense World Geodetic System 1972 (WGS 72); otherwise "
+            "ellipsoid semi-major axis and flattening. Datum name and all parameters "
+            "used for datum transformation if satellite fixes (or other system fixes) "
+            "were shifted from WGS 72 (or other datum) to a local datum (e.g., from "
+            "WGS 72 to NAD 27, dx = +22m, dy = -157m, dx = -176m). Also, include "
+            "reference source of geodetic information (government agency, institution, "
+            "or company providing information).</li>"
+            "<li><b>Projection information</b> - map projection name, standard Universal "
+            "Transverse Mercator (UTM) zone or central meridian, or the following if not "
+            "UTM: (1) name of projection, (2) origin of grid with longitude of origin "
+            "and false Easting, and latitude of origin with false Northing, (3) standard "
+            "parallels if Lambert projection, (4) origin of longitude if not Greenwich, "
+            "and (5) scale factor and location(s) for which scale is defined.</li>"
+            "</ol>"
+        )
+        information.setWordWrap(True)
+        information.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(information)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.resize(600, 400)
+        dialog.exec()
+
     def add_header_template(self):
-        for i in range(20):
+        self.header_text.insertPlainText("H Generated by Seismic Positioning Data Manager (QGIS plugin)\n") # 1
+        self.header_text.insertPlainText("H Area information:\n") # 2
+        self.header_text.insertPlainText("H Client:\n") # 3
+        if self.import_type_dropdown.currentText() == "Map layer":
+            selected_crs_name = self.map_layer_crs_dropdown.currentText()
+            selected_crs = QgsCoordinateReferenceSystem(
+                self.map_layer_crs_options[selected_crs_name]
+            )
+            geographic_crs = selected_crs.toGeographicCrs()
+            datum_name = (
+                geographic_crs.description()
+                if geographic_crs.isValid()
+                else selected_crs.description()
+            )
+            self.header_text.insertPlainText(f"H Datum: {datum_name}\n") # 4
+            self.header_text.insertPlainText(
+                f"H Projection: {selected_crs_name}\n"
+            ) # 5
+        else:
+            self.header_text.insertPlainText("H Datum:\n") # 4
+            self.header_text.insertPlainText("H Projection:\n") # 5
+        self.header_text.insertPlainText("H Positioning information:\n") # 6
+        for i in range(14):
             self.header_text.insertPlainText(f"H\n")
 
     def reset_interface(self):
@@ -712,6 +794,32 @@ class SeismicManagerDialog(QMainWindow):
         self.frame_parse.setVisible(import_type == "File upload")
         if import_type == "Map layer":
             self.update_map_layer_dropdown()
+            self.update_map_layer_crs_options()
+
+    def update_map_layer_crs_options(self):
+        for crs_label in list(self.map_layer_crs_options):
+            if crs_label.startswith("Project CRS - "):
+                del self.map_layer_crs_options[crs_label]
+
+        project_label = None
+        project_crs = QgsProject.instance().crs()
+        if project_crs.isValid():
+            crs_authid = project_crs.authid()
+            crs_description = project_crs.description()
+            if crs_authid:
+                project_label = f"Project CRS - {crs_description} ({crs_authid})"
+                project_identifier = crs_authid
+            else:
+                project_label = f"Project CRS - {crs_description}"
+                project_identifier = project_crs.toWkt()
+            self.map_layer_crs_options[project_label] = project_identifier
+
+        self.map_layer_crs_dropdown.clear()
+        self.map_layer_crs_dropdown.addItems(list(self.map_layer_crs_options))
+        if project_label:
+            project_index = self.map_layer_crs_dropdown.findText(project_label)
+            if project_index >= 0:
+                self.map_layer_crs_dropdown.setCurrentIndex(project_index)
 
     def update_map_layer_dropdown(self):
         dropdown = self.map_layer_import_name_dropdown
